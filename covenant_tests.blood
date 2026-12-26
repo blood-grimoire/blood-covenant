@@ -125,6 +125,48 @@ test "comments and blank lines stand ignored" {
     assert code == 0
 }
 
+priv fn multisigned() -> str {
+    "1200002400000007201B0000139C6140000000000001F468400000000000000C73008114A8683DC013F856ACCDD629E0730E9FBB707D0D1B8314629CCC144AC8464561F11D8870A57DC376A0D191F3E0107321ED11111111111111111111111111111111111111111111111111111111111111117440ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB8114A8683DC013F856ACCDD629E0730E9FBB707D0D1BE1F1"
+}
+
+priv fn empty_signers() -> str {
+    "1200002400000007201B0000139C6140000000000001F468400000000000000C73008114A8683DC013F856ACCDD629E0730E9FBB707D0D1B8314629CCC144AC8464561F11D8870A57DC376A0D191F3F1"
+}
+
+priv fn empty_signature() -> str {
+    "1200002400000007201B0000139C6140000000000001F468400000000000000C730074008114A8683DC013F856ACCDD629E0730E9FBB707D0D1B8314629CCC144AC8464561F11D8870A57DC376A0D191"
+}
+
+test "the checked conversion holds the u64 boundary" {
+    let (l1, _) = run("max_fee_drops 18446744073709551615\n", pay())
+    assert l1 == "COVENANT verdict=within type=Payment"
+    let (l2, c2) = run("max_fee_drops 18446744073709551616\n", pay())
+    assert l2 == "COVENANT_ERROR policy line=1"
+    assert c2 == 2
+    let (l3, _) = run("max_fee_drops 00012\n", pay())
+    assert l3 == "COVENANT verdict=within type=Payment"
+    let (l4, _) = run("max_fee_drops \n", pay())
+    assert l4 == "COVENANT_ERROR policy line=1"
+    let (l5, _) = run("max_fee_drops 12a\n", pay())
+    assert l5 == "COVENANT_ERROR policy line=1"
+    let (l6, _) = run("expire_after_ledger 18446744073709551616\n", pay())
+    assert l6 == "COVENANT_ERROR policy line=1"
+}
+
+test "require_unsigned refuses multisigned and malformed states" {
+    let (l1, c1) = run("require_unsigned\n", multisigned())
+    assert l1 == "COVENANT verdict=breach rules=signed"
+    assert c1 == 1
+    let (l2, c2) = run("require_unsigned\n", empty_signers())
+    assert l2 == "COVENANT verdict=breach rules=signed"
+    assert c2 == 1
+    let (l3, c3) = run("require_unsigned\n", empty_signature())
+    assert l3 == "COVENANT verdict=breach rules=signed"
+    assert c3 == 1
+    let (l4, _) = run("require_unsigned\n", pay())
+    assert l4 == "COVENANT verdict=within type=Payment"
+}
+
 test "a bad blob is an error" {
     let (l1, c1) = run("", "zz")
     assert l1 == "COVENANT_ERROR bad_blob"

@@ -41,9 +41,12 @@ namespace blood_covenant
 //                                no_destination; comparison runs
 //                                on account ID bytes, never on
 //                                address text
-//   require_unsigned             a TxnSignature field, or a
-//                                non-empty SigningPubKey, breaches
-//                                as signed
+//   require_unsigned             the full signature state is
+//                                classified; any state other
+//                                than unsigned breaches as
+//                                signed, including a Signers
+//                                array and a malformed
+//                                signature state
 //   expire_after_ledger <n>      a LastLedgerSequence above n
 //                                breaches as expiry_above_limit;
 //                                no LastLedgerSequence breaches
@@ -84,10 +87,6 @@ struct Policy {
     error_line: u64,
 }
 
-priv fn is_digit(b: u8) -> bool {
-    b >= 48 && b <= 57
-}
-
 priv fn find_or_end(s: str, needle: str) -> u64 {
     let i: u64 = 0
     while i + needle.len() <= s.len() {
@@ -97,16 +96,90 @@ priv fn find_or_end(s: str, needle: str) -> u64 {
     s.len()
 }
 
-priv fn parse_u64_strict(text: str) -> Option<u64> {
+// The checked decimal conversion. The check stands before
+// the multiply. A value above the u64 maximum earns None.
+// This function is Ward's parse_limit conversion character
+// for character in logic. One shared checked conversion
+// serves both spells in substance.
+//
+// Shared-package debt: blood-xrpl exports no checked
+// decimal-to-u64 conversion in this version. Ward holds the
+// original. This spell mirrors it exactly. The conversion
+// belongs in the shared package. The debt stands recorded
+// in both chapters until the package exports it.
+pub fn parse_u64_strict(text: str) -> Option<u64> {
     if text.len() == 0 { return Option<u64>.None }
-    let v: u64 = 0
+    let n: u64 = 0
     let i: u64 = 0
     while i < text.len() {
-        if !is_digit(text.byte(i)) { return Option<u64>.None }
-        v = v * 10 + (text.byte(i) - 48).to_u64()
+        let c: u8 = text.byte(i)
+        if c < 48u8 || c > 57u8 { return Option<u64>.None }
+        let d: u64 = (c - 48u8).to_u64()
+        if n > (18446744073709551615u64 - d) / 10 { return Option<u64>.None }
+        n = n * 10 + d
         i = i + 1
     }
-    Option<u64>.Some(v)
+    Option<u64>.Some(n)
+}
+
+// The full signature state of a decoded transaction. The
+// states are unsigned, single_signed, multisigned, and
+// malformed. A Signers array with no signer objects is
+// malformed. A signer object without an account, a public
+// key, or a signature is malformed. An empty TxnSignature
+// with no Signers array is malformed. A non-empty
+// TxnSignature or a non-empty SigningPubKey without a
+// Signers array is single_signed. A Signers array of
+// well-formed signer objects is multisigned.
+//
+// Shared-package debt: blood-xrpl exports no signature-state
+// classifier in this version. This implementation is local.
+// Blood Ward holds an exact copy. The classifier belongs in
+// the shared package. The debt stands recorded in both
+// chapters until the package exports it.
+pub fn signature_state(fields: Vec<xrpl.Field>) -> str {
+    match xrpl.find_field(fields, 15, 3) {
+        Option.Some(signers) => {
+            if signers.children.len() == 0 { return "malformed" }
+            for child in signers.children {
+                if child.type_code != 14 { return "malformed" }
+                match xrpl.find_field(child.children, 8, 1) {
+                    Option.Some(acct) => {
+                        if acct.raw.len() != 20 { return "malformed" }
+                    }
+                    Option.None => return "malformed",
+                }
+                match xrpl.find_field(child.children, 7, 3) {
+                    Option.Some(pk) => {
+                        if pk.raw.len() == 0 { return "malformed" }
+                    }
+                    Option.None => return "malformed",
+                }
+                match xrpl.find_field(child.children, 7, 4) {
+                    Option.Some(sg) => {
+                        if sg.raw.len() == 0 { return "malformed" }
+                    }
+                    Option.None => return "malformed",
+                }
+            }
+            return "multisigned"
+        }
+        Option.None => {}
+    }
+    match xrpl.find_field(fields, 7, 4) {
+        Option.Some(sig) => {
+            if sig.raw.len() == 0 { return "malformed" }
+            return "single_signed"
+        }
+        Option.None => {}
+    }
+    match xrpl.find_field(fields, 7, 3) {
+        Option.Some(pk) => {
+            if pk.raw.len() > 0 { return "single_signed" }
+        }
+        Option.None => {}
+    }
+    "unsigned"
 }
 
 priv fn find_rule(pol: Policy, kind: str) -> Option<u64> {
@@ -275,16 +348,13 @@ pub fn judge(pol: Policy, fields: Vec<xrpl.Field>) -> (str, u8) {
                 Option.None => breaches.push("no_destination"),
             }
         } else if rule.kind == "require_unsigned" {
-            let signed = match field(fields, 7, 4) {
-                Option.Some(_) => true,
-                Option.None => {
-                    match field(fields, 7, 3) {
-                        Option.Some(f) => f.raw.len() > 0,
-                        Option.None => false,
-                    }
-                }
+            // The rule classifies the full signature state.
+            // Any state other than unsigned breaches. A
+            // multisigned transaction breaches. A malformed
+            // signature state breaches.
+            if signature_state(fields) != "unsigned" {
+                breaches.push("signed")
             }
-            if signed { breaches.push("signed") }
         } else if rule.kind == "expire_after_ledger" {
             match field(fields, 2, 27) {
                 Option.Some(f) => {

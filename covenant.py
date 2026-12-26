@@ -64,7 +64,12 @@ def parse_policy(text):
             rules.append(["deny_type", [value]])
         elif directive in ("max_fee_drops", "max_amount_drops",
                            "expire_after_ledger"):
+            # The checked conversion. A value above the u64
+            # maximum is a policy error. The mirror checks the
+            # bound explicitly, as the Blood conversion does.
             if not value.isdigit():
+                return None, n
+            if int(value) > 18446744073709551615:
                 return None, n
             rules.append([directive, int(value)])
         elif directive == "allow_destination":
@@ -85,6 +90,38 @@ def parse_policy(text):
         else:
             return None, n
     return rules, 0
+
+
+def signature_state(tx):
+    """unsigned, single_signed, multisigned, or malformed,
+    over the decoded transaction dict. Mirrors the Blood
+    classifier in main.blood. The shared blood-xrpl package
+    exports no such classifier in this version. Both spells
+    hold an exact local copy. The debt stands recorded in
+    both chapters."""
+    if "Signers" in tx:
+        signers = tx["Signers"]
+        if not signers:
+            return "malformed"
+        for entry in signers:
+            signer = entry.get("Signer") if isinstance(entry, dict) \
+                else None
+            if not signer:
+                return "malformed"
+            if not signer.get("Account"):
+                return "malformed"
+            if not signer.get("SigningPubKey"):
+                return "malformed"
+            if not signer.get("TxnSignature"):
+                return "malformed"
+        return "multisigned"
+    if "TxnSignature" in tx:
+        if not tx["TxnSignature"]:
+            return "malformed"
+        return "single_signed"
+    if tx.get("SigningPubKey"):
+        return "single_signed"
+    return "unsigned"
 
 
 def amount_of(tx, field_name):
@@ -134,7 +171,7 @@ def judge(policy_text, blob_hex):
             elif account_id(dest) not in val:
                 breaches.append("destination_not_allowed")
         elif kind == "require_unsigned":
-            if "TxnSignature" in tx or tx.get("SigningPubKey"):
+            if signature_state(tx) != "unsigned":
                 breaches.append("signed")
         elif kind == "expire_after_ledger":
             lls = tx.get("LastLedgerSequence")
@@ -190,7 +227,18 @@ BLOBS = {
     "noexp": enc({k: v for k, v in PAY.items()
                   if k != "LastLedgerSequence"}),
     "big": enc(dict(PAY, Amount="5000000", Fee="100")),
+    "multisigned": enc(dict(PAY, Signers=[{"Signer": {
+        "Account": A, "SigningPubKey": "ED" + "11" * 32,
+        "TxnSignature": "AB" * 64}}])),
 }
+# Hand-built malformed signature states. The empty Signers
+# array appends at the end. The array field sorts last. The
+# empty TxnSignature inserts after the SigningPubKey field.
+# That field sorts immediately before it.
+PAY_HEX = BLOBS["pay"]
+BLOBS["empty_signers"] = PAY_HEX + "F3F1"
+_at = PAY_HEX.find("7300")
+BLOBS["empty_signature"] = PAY_HEX[:_at + 4] + "7400" + PAY_HEX[_at + 4:]
 
 POLICIES = {
     "empty": "",
@@ -278,6 +326,30 @@ check("amount at ceiling", "max_amount_drops 500\n", pay,
       "COVENANT verdict=within type=Payment", 0)
 check("amount one above ceiling", "max_amount_drops 499\n", pay,
       "COVENANT verdict=breach rules=amount_above_max", 1)
+check("fee ceiling at the u64 maximum",
+      "max_fee_drops 18446744073709551615\n", pay,
+      "COVENANT verdict=within type=Payment", 0)
+check("fee ceiling one above the u64 maximum",
+      "max_fee_drops 18446744073709551616\n", pay,
+      "COVENANT_ERROR policy line=1", 2)
+check("expiry ceiling one above the u64 maximum",
+      "expire_after_ledger 18446744073709551616\n", pay,
+      "COVENANT_ERROR policy line=1", 2)
+check("fee ceiling with leading zeros", "max_fee_drops 00012\n", pay,
+      "COVENANT verdict=within type=Payment", 0)
+check("fee ceiling with an empty value", "max_fee_drops\n", pay,
+      "COVENANT_ERROR policy line=1", 2)
+check("fee ceiling with a non-digit value", "max_fee_drops 12a\n", pay,
+      "COVENANT_ERROR policy line=1", 2)
+check("multisigned under require_unsigned", "require_unsigned\n",
+      BLOBS["multisigned"],
+      "COVENANT verdict=breach rules=signed", 1)
+check("empty signers under require_unsigned", "require_unsigned\n",
+      BLOBS["empty_signers"],
+      "COVENANT verdict=breach rules=signed", 1)
+check("empty signature under require_unsigned", "require_unsigned\n",
+      BLOBS["empty_signature"],
+      "COVENANT verdict=breach rules=signed", 1)
 
 # A missing policy file earns its own error, exit 2.
 out = subprocess.run([BINARY, "/tmp/covenant-no-such-file.policy", pay],

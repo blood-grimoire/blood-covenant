@@ -2,9 +2,9 @@
 
 <p align="center"><img src="assets/logo.png" width="280"></p>
 
-**Status: CAST** — cast 2026-12-25 in Batch C of the exsanguination map. Level 3 qualification is not claimed.
+**Status: CAST — Level 1 and Level 2 checks passed** — cast 2026-12-25 in Batch C of the exsanguination map. Level 3 qualification is not claimed.
 
-**Capabilities:** `std.sys.Stdio`, `std.sys.Fs` (one read: the policy file named on the command line). Jailed. The spell holds no keys, signs nothing, and submits nothing.
+**Capabilities:** `std.sys.Stdio`, `std.sys.Fs` (one read: the policy file named on the command line). Jailed. The spell holds no keys, signs nothing, and submits nothing. The jail is compiler capability enforcement. The jail is not OS confinement. No sandbox and no container is claimed.
 
 ## What the spell does
 
@@ -20,12 +20,26 @@ Verdicts: `COVENANT verdict=within type=<TxTypeName>` (exit 0); `COVENANT verdic
 
 The blob decodes through the shared `xrpl` package. The spell embeds no codec copy and no address logic of its own. Amounts and fees read through the package amounts API. Destination comparison runs on account ID bytes through the package address derivation.
 
+## Corrections in this revision
+
+The decimal conversion is now checked. The check stands before the multiply. A policy value above the u64 maximum is a policy error. The conversion matches the Ward conversion on identical inputs. The counted cases stand at the boundary. The maximum value 18446744073709551615 stands as a valid ceiling. The value 18446744073709551616 is a policy error. A value with leading zeros reads at its numeric value. An empty value is a policy error. A value with a non-digit character is a policy error.
+
+The `require_unsigned` directive now classifies the full signature state. The states are unsigned, single-signed, multisigned, and malformed. The directive refuses every state other than unsigned. A transaction with a Signers array breaches. A transaction with an empty Signers array breaches. A transaction with an empty TxnSignature breaches. The counted cases cover all four states.
+
+## Shared package debt
+
+The shared `xrpl` package exports no checked decimal conversion. The package exports no signature state classifier. This spell mirrors the Ward checked conversion exactly. This spell holds a local signature classifier. Blood Ward holds an exact copy of the classifier. Both implementations belong in the shared package. The debt stands recorded here and in the Ward chapter.
+
+## Framework record
+
+The empty policy behavior of this spell stands unchanged in this revision. A framework requirement on empty policies stands recorded elsewhere. This chapter notes the record. This chapter does not restate the requirement.
+
 ## Cast receipts
 
 - `blood check` passes. `blood lint` reports 0 findings.
-- Blood tests: 13 of 13 pass.
-- Independent cross-check (`covenant.py`, a Python mirror written from the chapter spec, over blobs built by the xrpl-py codec): Level 1 agreement 162 of 162 verdicts. Level 2 adversarial 21 of 21 cases.
-- Binary: `blood_covenant`, 219,024 bytes.
+- Blood tests: 15 of 15 pass.
+- Independent cross-check (`covenant.py`, a Python mirror written from the chapter spec, over blobs built by the xrpl-py codec): Level 1 agreement 216 of 216 verdicts. Level 2 adversarial 30 of 30 cases.
+- Binary: `blood_covenant`, 219,728 bytes.
 - The Path dependency on the shared package needs both packages declared in a workspace at their common ancestor (`~/workspace/grimoire-chapters/workspace.blood` in the court's working tree). A lone clone needs the sibling `blood-xrpl` checkout and the same registration to build.
 - Two faults fell during the cast and stand corrected on the record. The first signed-blob test fixture carried transcription damage and failed as a bad blob; the fixture now stands machine-copied from the codec. The first destination lookup used the wrong field code; the definitions table in the shared package names Destination at AccountID code 3, and the judge now reads it there.
 
