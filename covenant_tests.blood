@@ -1,0 +1,136 @@
+namespace blood_covenant
+
+// Tests for the Covenant judge. The blob fixtures stand built
+// by the xrpl-py codec. The same fixtures drive the independent
+// cross-check in covenant.py.
+
+priv fn pay() -> str {
+    "1200002400000007201B0000139C6140000000000001F468400000000000000C73008114A8683DC013F856ACCDD629E0730E9FBB707D0D1B8314629CCC144AC8464561F11D8870A57DC376A0D191"
+}
+
+priv fn iou() -> str {
+    "1200002400000007201B0000139C61D491C37937E080000000000000000000000000005553440000000000629CCC144AC8464561F11D8870A57DC376A0D19168400000000000000C73008114A8683DC013F856ACCDD629E0730E9FBB707D0D1B8314629CCC144AC8464561F11D8870A57DC376A0D191"
+}
+
+priv fn signed() -> str {
+    "1200002400000007201B0000139C6140000000000001F468400000000000000C7321ED11111111111111111111111111111111111111111111111111111111111111117440ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB8114A8683DC013F856ACCDD629E0730E9FBB707D0D1B8314629CCC144AC8464561F11D8870A57DC376A0D191"
+}
+
+priv fn trustset() -> str {
+    "120014240000000763D5438D7EA4C680000000000000000000000000005553440000000000629CCC144AC8464561F11D8870A57DC376A0D19168400000000000000C73008114A8683DC013F856ACCDD629E0730E9FBB707D0D1B"
+}
+
+priv fn big() -> str {
+    "1200002400000007201B0000139C6140000000004C4B4068400000000000006473008114A8683DC013F856ACCDD629E0730E9FBB707D0D1B8314629CCC144AC8464561F11D8870A57DC376A0D191"
+}
+
+priv fn noexp() -> str {
+    "12000024000000076140000000000001F468400000000000000C73008114A8683DC013F856ACCDD629E0730E9FBB707D0D1B8314629CCC144AC8464561F11D8870A57DC376A0D191"
+}
+
+test "an empty policy judges any well-formed transaction within" {
+    let (line, code) = run("", pay())
+    assert line == "COVENANT verdict=within type=Payment"
+    assert code == 0
+}
+
+test "allow_type admits a listed type and refuses an unlisted one" {
+    let (l1, c1) = run("allow_type Payment\n", pay())
+    assert l1 == "COVENANT verdict=within type=Payment"
+    assert c1 == 0
+    let (l2, c2) = run("allow_type Payment\n", trustset())
+    assert l2 == "COVENANT verdict=breach rules=type_not_allowed"
+    assert c2 == 1
+}
+
+test "deny_type breaches a listed type" {
+    let (line, code) = run("deny_type Payment\n", pay())
+    assert line == "COVENANT verdict=breach rules=type_denied"
+    assert code == 1
+}
+
+test "fee exactly at the ceiling stands within, one above breaches" {
+    let (l1, _) = run("max_fee_drops 12\n", pay())
+    assert l1 == "COVENANT verdict=within type=Payment"
+    let (l2, c2) = run("max_fee_drops 11\n", pay())
+    assert l2 == "COVENANT verdict=breach rules=fee_above_max"
+    assert c2 == 1
+}
+
+test "amount above the ceiling breaches, an IOU amount is not native" {
+    let (l1, _) = run("max_amount_drops 499\n", pay())
+    assert l1 == "COVENANT verdict=breach rules=amount_above_max"
+    let (l2, _) = run("max_amount_drops 500\n", pay())
+    assert l2 == "COVENANT verdict=within type=Payment"
+    let (l3, _) = run("max_amount_drops 1000000\n", iou())
+    assert l3 == "COVENANT verdict=breach rules=amount_not_native"
+}
+
+test "a transaction with no Amount stands silent under max_amount_drops" {
+    let (line, code) = run("max_amount_drops 1\n", trustset())
+    assert line == "COVENANT verdict=within type=TrustSet"
+    assert code == 0
+}
+
+test "destination allowlist admits the listed account and refuses others" {
+    let (l1, _) = run("allow_destination r9zRhGr7b6xPekLvT6wP4qNdWMryaumZS7\n", pay())
+    assert l1 == "COVENANT verdict=within type=Payment"
+    let (l2, _) = run("allow_destination rGMTQpyhaDwWTqmw4dcYHj5NPJhtWNhtRW\n", pay())
+    assert l2 == "COVENANT verdict=breach rules=destination_not_allowed"
+    let (l3, _) = run("allow_destination r9zRhGr7b6xPekLvT6wP4qNdWMryaumZS7\n", trustset())
+    assert l3 == "COVENANT verdict=breach rules=no_destination"
+}
+
+test "require_unsigned refuses a signed blob and admits an unsigned one" {
+    let (l1, _) = run("require_unsigned\n", pay())
+    assert l1 == "COVENANT verdict=within type=Payment"
+    let (l2, c2) = run("require_unsigned\n", signed())
+    assert l2 == "COVENANT verdict=breach rules=signed"
+    assert c2 == 1
+}
+
+test "expiry rules judge presence and height" {
+    let (l1, _) = run("expire_after_ledger 5020\n", pay())
+    assert l1 == "COVENANT verdict=within type=Payment"
+    let (l2, _) = run("expire_after_ledger 5019\n", pay())
+    assert l2 == "COVENANT verdict=breach rules=expiry_above_limit"
+    let (l3, _) = run("expire_after_ledger 99999\n", noexp())
+    assert l3 == "COVENANT verdict=breach rules=no_expiry"
+}
+
+test "breaches report in policy-file order" {
+    let policy = "max_amount_drops 100\nmax_fee_drops 5\nrequire_unsigned\n"
+    let (line, _) = run(policy, big())
+    assert line == "COVENANT verdict=breach rules=amount_above_max,fee_above_max"
+    let policy2 = "require_unsigned\nmax_fee_drops 5\n"
+    let (line2, _) = run(policy2, signed())
+    assert line2 == "COVENANT verdict=breach rules=signed,fee_above_max"
+}
+
+test "an unknown policy line is an error, never ignored" {
+    let (l1, c1) = run("frobnicate Payment\n", pay())
+    assert l1 == "COVENANT_ERROR policy line=1"
+    assert c1 == 2
+    let (l2, _) = run("allow_type Payment\nbogus_line\n", pay())
+    assert l2 == "COVENANT_ERROR policy line=2"
+    let (l3, _) = run("max_fee_drops lots\n", pay())
+    assert l3 == "COVENANT_ERROR policy line=1"
+    let (l4, _) = run("allow_destination not-an-address\n", pay())
+    assert l4 == "COVENANT_ERROR policy line=1"
+}
+
+test "comments and blank lines stand ignored" {
+    let (line, code) = run("# a note\n\nallow_type Payment\n", pay())
+    assert line == "COVENANT verdict=within type=Payment"
+    assert code == 0
+}
+
+test "a bad blob is an error" {
+    let (l1, c1) = run("", "zz")
+    assert l1 == "COVENANT_ERROR bad_blob"
+    assert c1 == 2
+    let (l2, _) = run("", "1200")
+    assert l2 == "COVENANT_ERROR bad_blob"
+    let (l3, _) = run("", "")
+    assert l3 == "COVENANT_ERROR bad_blob"
+}

@@ -1,0 +1,33 @@
+name: blood-covenant
+version: 0.1.0
+status: cast
+purpose: Judge one unsigned transaction against one line-based policy file — allowed and denied types, fee and amount ceilings in drops, a destination allowlist compared on account ID bytes, an unsigned-state requirement, and an expiry ceiling — and print one verdict between preparation and any request to sign.
+stance: jailed
+capabilities:
+  - std.sys.Stdio
+  - std.sys.Fs (one read: the policy file named in the first argument)
+declared_vs_enforced:
+  declared: Stdio and Fs, as declared in the source; the shared xrpl package dependency declares caps [] of its own
+  enforced: the compiler's capability jail — no Net or Env service is declared or provided; the spell contains no signing, submission, or network code path; the codec, address derivation, and amount reader come from the shared xrpl package by path dependency and no copy stands embedded in this spell
+prohibited:
+  - signing
+  - transaction_submission
+  - network_access
+  - key_handling
+deterministic: true
+inputs:
+  argv: the policy file path, then the transaction blob in hex
+outputs:
+  stdout: a COVENANT verdict line (within, exit 0; breach with rule names in policy-file order, exit 1) or a COVENANT_ERROR line (policy line, policy file, bad blob, usage — exit 2)
+  exit_code: 0 within, 1 breach, 2 policy, blob, or usage error
+limits:
+  transactions_per_run: 1
+  policies_per_run: 1
+verification:
+  unit_tests: { required: true, result: "pass, 13 of 13 (every directive, the ceiling edges, breach order in policy-file order, the policy errors, and the blob errors)" }
+  negative_tests: { required: true, result: "pass, the Level 2 battery in covenant.py stands 21 of 21 (unknown policy lines, malformed values, truncated and empty and non-hex blobs, an IOU under a drops ceiling, an unlisted destination, an absent expiry, signed and keyed blobs under require_unsigned, ceiling edges, a missing policy file, a missing argument list)" }
+  property_tests: { required: true, result: "pass, the cross-check's Python mirror, written from the chapter spec, agrees with the Blood verdict on 162 of 162 policy-and-blob pairs" }
+  independent_implementation: { required: true, result: "pass, covenant.py agrees on the full Level 1 battery and the full Level 2 battery" }
+  independent_review: { required: true, result: pending }
+notes:
+  - This spell is the bounded verification substrate that shares the Blood Covenant name. The Blood Covenant framework — an agent mandate system — stands inscribed and sequenced in the book and is not built. This spell holds no mandate store, runs no agent, and has no signing path.

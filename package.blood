@@ -1,0 +1,8 @@
+Package {
+    name: "blood-covenant"
+    version: "0.1.0"
+    entry: "blood_covenant.main"
+    deps: [
+        Dep { name: "xrpl", source: .Path { path: "../blood-xrpl" }, caps: [] }
+    ]
+}

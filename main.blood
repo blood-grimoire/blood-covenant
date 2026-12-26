@@ -1,0 +1,376 @@
+namespace blood_covenant
+
+// Blood Covenant — the spell. A policy judge for one unsigned
+// transaction, written in Blood, of the blood-grimoire house.
+//
+// The distinction, stated in the spell's own house so no reader
+// confuses the two. The Blood Covenant FRAMEWORK — an agent
+// mandate system with mandate storage, an agent runtime, and a
+// demonstration — stands inscribed in the book and sequenced.
+// It is not built. This spell is not that framework. This spell
+// holds no mandate store. This spell runs no agent. This spell
+// has no signing path and no submission path. This spell is the
+// bounded verification substrate that shares the name: one
+// policy file, one unsigned transaction blob, one verdict.
+//
+// Usage: blood_covenant <policy-file> <blob-hex>
+//
+// The policy file is line-based. A line that starts with # is a
+// comment. A blank line is ignored. Every other line is one
+// directive:
+//
+//   allow_type <Name>            repeatable; when any allow_type
+//                                line stands, a type not listed
+//                                breaches as type_not_allowed
+//   deny_type <Name>             repeatable; a listed type
+//                                breaches as type_denied
+//   max_fee_drops <n>            a Fee above n drops breaches as
+//                                fee_above_max; a non-native Fee
+//                                breaches too, because the rule
+//                                cannot count it
+//   max_amount_drops <n>         an Amount above n drops
+//                                breaches as amount_above_max; an
+//                                IOU Amount breaches as
+//                                amount_not_native; a transaction
+//                                with no Amount stands silent
+//                                under this rule
+//   allow_destination <address>  repeatable; a Destination not
+//                                listed breaches as
+//                                destination_not_allowed; no
+//                                Destination at all breaches as
+//                                no_destination; comparison runs
+//                                on account ID bytes, never on
+//                                address text
+//   require_unsigned             a TxnSignature field, or a
+//                                non-empty SigningPubKey, breaches
+//                                as signed
+//   expire_after_ledger <n>      a LastLedgerSequence above n
+//                                breaches as expiry_above_limit;
+//                                no LastLedgerSequence breaches
+//                                as no_expiry
+//
+// An unknown directive, a missing value, or a malformed value
+// is a policy error. The spell never ignores a line it cannot
+// read: COVENANT_ERROR policy line=<n>, exit 2.
+//
+// Verdicts:
+//   COVENANT verdict=within type=<TxTypeName>            exit 0
+//   COVENANT verdict=breach rules=<names>                exit 1
+//     The names stand comma-joined, in policy-file order.
+//     Each policy rule contributes at most one name.
+//   COVENANT_ERROR policy line=<n>                       exit 2
+//   COVENANT_ERROR policy_file                           exit 2
+//   COVENANT_ERROR bad_blob                              exit 2
+//   COVENANT_ERROR usage                                 exit 2
+//
+// The blob decodes through the shared xrpl package. The spell
+// embeds no codec copy and no address logic of its own. Amounts
+// and fees read through the package amounts API. Destination
+// comparison runs through the package address derivation.
+//
+// Capabilities: Stdio and Fs. The spell reads the one policy
+// file named in its first argument. The spell holds no keys.
+// The spell signs nothing. The spell submits nothing.
+
+struct Rule {
+    kind: str,
+    types: Vec<str>,
+    limit: u64,
+    dests: Vec<Vec<u8>>,
+}
+
+struct Policy {
+    rules: Vec<Rule>,
+    error_line: u64,
+}
+
+priv fn is_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+priv fn find_or_end(s: str, needle: str) -> u64 {
+    let i: u64 = 0
+    while i + needle.len() <= s.len() {
+        if s[i..i + needle.len()] == needle { return i }
+        i = i + 1
+    }
+    s.len()
+}
+
+priv fn parse_u64_strict(text: str) -> Option<u64> {
+    if text.len() == 0 { return Option<u64>.None }
+    let v: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        if !is_digit(text.byte(i)) { return Option<u64>.None }
+        v = v * 10 + (text.byte(i) - 48).to_u64()
+        i = i + 1
+    }
+    Option<u64>.Some(v)
+}
+
+priv fn find_rule(pol: Policy, kind: str) -> Option<u64> {
+    let i: u64 = 0
+    while i < pol.rules.len() {
+        if pol.rules[i].kind == kind { return Option<u64>.Some(i) }
+        i = i + 1
+    }
+    Option<u64>.None
+}
+
+pub fn parse_policy(text: str) -> Policy {
+    let pol = Policy { rules: [], error_line: 0 }
+    let lines = text.lines()
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = lines[i].trim()
+        if line.len() > 0 && line.byte(0) != 35 {
+            let sp = find_or_end(line, " ")
+            let directive = if sp < line.len() { line[0..sp] } else { line }
+            let value = if sp < line.len() { line[sp + 1..line.len()].trim() } else { "" }
+            if directive == "allow_type" {
+                if value.len() == 0 || find_or_end(value, " ") < value.len() {
+                    pol.error_line = i + 1
+                    return pol
+                }
+                match find_rule(pol, "allow_type") {
+                    Option.Some(idx) => pol.rules[idx].types.push(value.clone()),
+                    Option.None => pol.rules.push(Rule {
+                        kind: "allow_type", types: [value.clone()], limit: 0, dests: [],
+                    }),
+                }
+            } else if directive == "deny_type" {
+                if value.len() == 0 || find_or_end(value, " ") < value.len() {
+                    pol.error_line = i + 1
+                    return pol
+                }
+                pol.rules.push(Rule {
+                    kind: "deny_type", types: [value.clone()], limit: 0, dests: [],
+                })
+            } else if directive == "max_fee_drops" || directive == "max_amount_drops"
+                || directive == "expire_after_ledger" {
+                match parse_u64_strict(value) {
+                    Option.Some(n) => pol.rules.push(Rule {
+                        kind: directive.clone(), types: [], limit: n, dests: [],
+                    }),
+                    Option.None => {
+                        pol.error_line = i + 1
+                        return pol
+                    }
+                }
+            } else if directive == "allow_destination" {
+                match xrpl.account_id_of(value) {
+                    Option.Some(id) => {
+                        match find_rule(pol, "allow_destination") {
+                            Option.Some(idx) => pol.rules[idx].dests.push(id),
+                            Option.None => pol.rules.push(Rule {
+                                kind: "allow_destination", types: [], limit: 0,
+                                dests: [id],
+                            }),
+                        }
+                    }
+                    Option.None => {
+                        pol.error_line = i + 1
+                        return pol
+                    }
+                }
+            } else if directive == "require_unsigned" {
+                if value.len() > 0 {
+                    pol.error_line = i + 1
+                    return pol
+                }
+                pol.rules.push(Rule {
+                    kind: "require_unsigned", types: [], limit: 0, dests: [],
+                })
+            } else {
+                pol.error_line = i + 1
+                return pol
+            }
+        }
+        i = i + 1
+    }
+    pol
+}
+
+priv fn field(fields: Vec<xrpl.Field>, type_code: u32, field_code: u32) -> Option<xrpl.Field> {
+    xrpl.find_field(fields, type_code, field_code)
+}
+
+priv fn in_types(types: Vec<str>, name: str) -> bool {
+    let i: u64 = 0
+    while i < types.len() {
+        if types[i] == name { return true }
+        i = i + 1
+    }
+    false
+}
+
+priv fn in_dests(dests: Vec<Vec<u8>>, id: Vec<u8>) -> bool {
+    let i: u64 = 0
+    while i < dests.len() {
+        if dests[i] == id { return true }
+        i = i + 1
+    }
+    false
+}
+
+// The judge. Returns the verdict line and the exit code. The
+// caller refuses a blob with no TransactionType before the
+// judge runs, so the type name always stands.
+pub fn judge(pol: Policy, fields: Vec<xrpl.Field>) -> (str, u8) {
+    let type_name = match field(fields, 1, 2) {
+        Option.Some(f) => {
+            match xrpl.field_u16(f) {
+                Option.Some(code) => {
+                    let n = xrpl.tx_type_name(code)
+                    if n.len() > 0 { n } else { "unknown" }
+                }
+                Option.None => "unknown",
+            }
+        }
+        Option.None => "unknown",
+    }
+    let breaches: Vec<str> = []
+    let r: u64 = 0
+    while r < pol.rules.len() {
+        let rule = pol.rules[r]
+        if rule.kind == "allow_type" {
+            if !in_types(rule.types, type_name) { breaches.push("type_not_allowed") }
+        } else if rule.kind == "deny_type" {
+            if in_types(rule.types, type_name) { breaches.push("type_denied") }
+        } else if rule.kind == "max_fee_drops" {
+            let breach = match field(fields, 6, 8) {
+                Option.Some(f) => {
+                    match xrpl.field_amount(f) {
+                        Option.Some(a) => !a.native || a.drops > rule.limit,
+                        Option.None => true,
+                    }
+                }
+                Option.None => false,
+            }
+            if breach { breaches.push("fee_above_max") }
+        } else if rule.kind == "max_amount_drops" {
+            match field(fields, 6, 1) {
+                Option.Some(f) => {
+                    match xrpl.field_amount(f) {
+                        Option.Some(a) => {
+                            if !a.native {
+                                breaches.push("amount_not_native")
+                            } else if a.drops > rule.limit {
+                                breaches.push("amount_above_max")
+                            }
+                        }
+                        Option.None => breaches.push("amount_not_native"),
+                    }
+                }
+                Option.None => {},
+            }
+        } else if rule.kind == "allow_destination" {
+            match field(fields, 8, 3) {
+                Option.Some(f) => {
+                    if !in_dests(rule.dests, f.raw) {
+                        breaches.push("destination_not_allowed")
+                    }
+                }
+                Option.None => breaches.push("no_destination"),
+            }
+        } else if rule.kind == "require_unsigned" {
+            let signed = match field(fields, 7, 4) {
+                Option.Some(_) => true,
+                Option.None => {
+                    match field(fields, 7, 3) {
+                        Option.Some(f) => f.raw.len() > 0,
+                        Option.None => false,
+                    }
+                }
+            }
+            if signed { breaches.push("signed") }
+        } else if rule.kind == "expire_after_ledger" {
+            match field(fields, 2, 27) {
+                Option.Some(f) => {
+                    match xrpl.field_u32(f) {
+                        Option.Some(lls) => {
+                            if lls.to_u64() > rule.limit {
+                                breaches.push("expiry_above_limit")
+                            }
+                        }
+                        Option.None => breaches.push("no_expiry"),
+                    }
+                }
+                Option.None => breaches.push("no_expiry"),
+            }
+        }
+        r = r + 1
+    }
+    if breaches.len() == 0 {
+        ("COVENANT verdict=within type=${type_name}", 0)
+    } else {
+        let joined = breaches[0]
+        let i: u64 = 1
+        while i < breaches.len() {
+            joined = "${joined},${breaches[i]}"
+            i = i + 1
+        }
+        ("COVENANT verdict=breach rules=${joined}", 1)
+    }
+}
+
+priv fn unhex(text: str) -> Option<Vec<u8>> {
+    let t = text.trim()
+    if t.len() % 2 != 0 { return Option<Vec<u8>>.None }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < t.len() {
+        let hi = hex_val(t.byte(i))
+        let lo = hex_val(t.byte(i + 1))
+        if hi > 15 || lo > 15 { return Option<Vec<u8>>.None }
+        out.push(hi * 16 + lo)
+        i = i + 2
+    }
+    Option<Vec<u8>>.Some(out)
+}
+
+priv fn hex_val(b: u8) -> u8 {
+    if b >= 48 && b <= 57 { b - 48 }
+    else if b >= 97 && b <= 102 { b - 87 }
+    else if b >= 65 && b <= 70 { b - 55 }
+    else { 255u8 }
+}
+
+pub fn run(policy_text: str, blob_hex: str) -> (str, u8) {
+    let pol = parse_policy(policy_text)
+    if pol.error_line > 0 {
+        return ("COVENANT_ERROR policy line=${pol.error_line}", 2)
+    }
+    let blob = match unhex(blob_hex) {
+        Option.Some(b) => b,
+        Option.None => return ("COVENANT_ERROR bad_blob", 2),
+    }
+    match xrpl.decode_blob(blob) {
+        Option.Some(fields) => {
+            match field(fields, 1, 2) {
+                Option.Some(_) => judge(pol, fields),
+                Option.None => ("COVENANT_ERROR bad_blob", 2),
+            }
+        }
+        Option.None => ("COVENANT_ERROR bad_blob", 2),
+    }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() < 2 {
+            std.sys.Stdio.write_out("COVENANT_ERROR usage\n")?
+            2
+        } else if !(try { std.sys.Fs.exists(args[0])? } catch { std.sys.IoError { .. } => false }) {
+            std.sys.Stdio.write_out("COVENANT_ERROR policy_file\n")?
+            2
+        } else {
+            let text = std.sys.Fs.read_text(args[0])?
+            let (line, code) = run(text, args[1])
+            std.sys.Stdio.write_out("${line}\n")?
+            code
+        }
+    }
+}
