@@ -10,7 +10,7 @@
 
 Blood Covenant judges one unsigned transaction against one policy file. The verdict stands between preparation and any request to sign. A transaction inside its policy may go forward to the independent signing boundary. A transaction outside its policy stops here.
 
-This spell is not the Blood Covenant framework. The framework is an agent mandate system. The framework stands inscribed in the book and sequenced. It is not built. This spell holds no mandate store. This spell runs no agent. This spell is the bounded verification substrate that shares the name: one policy file, one blob, one verdict.
+This spell is not the Blood Covenant framework. The framework is an agent mandate system. The framework stands inscribed in the book and sequenced; it now stands built as a confined, offline candidate under independent qualification — not qualified, and not deployed. This spell holds no mandate store. This spell runs no agent. This spell is the bounded verification substrate that shares the name: one policy file, one blob, one verdict.
 
 Usage: `blood_covenant <policy-file> <blob-hex>`.
 
