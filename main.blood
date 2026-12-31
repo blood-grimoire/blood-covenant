@@ -375,7 +375,7 @@ pub fn judge(pol: Policy, fields: Vec<xrpl.Field>) -> (str, u8) {
     if breaches.len() == 0 {
         ("COVENANT verdict=within type=${type_name}", 0)
     } else {
-        let joined = breaches[0]
+        let joined = breaches[0].clone()
         let i: u64 = 1
         while i < breaches.len() {
             joined = "${joined},${breaches[i]}"
